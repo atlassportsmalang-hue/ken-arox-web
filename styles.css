@@ -2534,3 +2534,41 @@ button.private-pass-btn { cursor: pointer; font-family: inherit; }
   .jersey-size-options { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); }
   .jersey-size-option { min-width: 0; padding: 0 4px; }
 }
+
+
+/* RACERESULT LIVE LEADERBOARD */
+.leaderboard-live-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  margin: 0 0 14px;
+  color: rgba(255,255,255,.82);
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: .08em;
+}
+.leaderboard-live-meta span:last-child { color: var(--yellow); }
+.live-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #45d483;
+  box-shadow: 0 0 10px rgba(69,212,131,.8);
+}
+.rank-team small { display: block; margin-top: 4px; font-size: 11px; opacity: .75; }
+.rank-team-name { display: flex; align-items: center; gap: 9px; min-width: 0; }
+.rank-country-flag { display: inline-block; flex: 0 0 24px; width: 24px; height: 16px; object-fit: cover; border-radius: 2px; vertical-align: middle; box-shadow: 0 0 0 1px rgba(255,255,255,.18); }
+.race-status {
+  display: inline-block;
+  padding: 5px 8px;
+  border: 1px solid rgba(255,255,255,.24);
+  border-radius: 3px;
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: .04em;
+  white-space: nowrap;
+}
+.race-status.finished { color: #65e39a; border-color: rgba(101,227,154,.45); }
+.race-status.in-progress { color: var(--yellow); border-color: rgba(255,210,50,.45); }
+.race-status.dns, .race-status.dnf, .race-status.dsq { color: #ff8585; border-color: rgba(255,133,133,.45); }

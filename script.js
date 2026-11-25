@@ -7,7 +7,11 @@ const CONFIG = {
 
   participantGid: "0",
   leaderboardGid: "0",
-  // Isi dengan URL Web App Google Apps Script setelah deployment.
+  // URL proxy RaceResult diisi setelah Web App Apps Script dideploy.
+  raceResultApiUrl: "https://script.google.com/macros/s/AKfycbyDTkQ0ZExfRaiAowJ8tRU7ouiXj2rhy8wP1oIrQHzoFj0olAaRUbmBP-lANwNZLtZCyw/exec",
+  // Deploy RacePassPdfProxy.gs as a separate Google Apps Script Web App.
+  racePassPdfProxyUrl: "https://script.google.com/macros/s/AKfycbyfJB3VbjgsW7dmKrKiUUFt3Ayi_QygLQYIH9-CFp2ythwBWwH-LW9InyumSNjwwnP0/exec",
+  refreshIntervalMs: 10000,
   jerseyApiUrl: "https://script.google.com/macros/s/AKfycbwQzrcK-vEu0MiCmRHikhyo2Pg5NTuPuwD0TQdRv0XF4BY6xAJNg6CjkjaTD01RP_U/exec"
 };
 
@@ -29,12 +33,27 @@ function gvizUrl(id, gid) {
 
 async function loadSheet(id, gid) {
 
-  const response = await fetch(
-    gvizUrl(id, gid),
-    {
-      cache: "no-store"
+  // Prevent the private lookup from appearing frozen if Google Sheets
+  // is slow or unreachable from the current browser/network.
+  const controller = new AbortController();
+  const timeoutId = window.setTimeout(() => controller.abort(), 15000);
+  let response;
+  try {
+    response = await fetch(
+      gvizUrl(id, gid),
+      {
+        cache: "no-store",
+        signal: controller.signal
+      }
+    );
+  } catch (networkError) {
+    if (networkError && networkError.name === "AbortError") {
+      throw new Error("Koneksi Google Sheets timeout (15 detik). Periksa koneksi dan akses publik spreadsheet.");
     }
-  );
+    throw new Error("Tidak dapat menghubungi Google Sheets. Periksa koneksi internet atau izin akses spreadsheet.");
+  } finally {
+    window.clearTimeout(timeoutId);
+  }
 
   if (!response.ok) {
     throw new Error(
@@ -215,13 +234,14 @@ async function loadParticipants() {
     result.innerHTML = `
       <div class="participant-search-state error-state">
         <span>DATA UNAVAILABLE</span>
-        <strong>Participant lookup belum dapat dimuat.</strong>
-        <p>Silakan refresh halaman atau coba kembali beberapa saat lagi.</p>
+        <strong>${escapeHtml(error.message || "Participant lookup belum dapat dimuat.")}</strong>
+        <p>Periksa koneksi internet dan pastikan Google Sheet dapat diakses sebagai Viewer, lalu coba kembali.</p>
       </div>
     `;
-
+    return false;
   }
 
+  return true;
 }
 
 
@@ -246,6 +266,118 @@ function getRacePassDownloadUrl(url) {
   }
 
   return value;
+}
+
+
+function getRacePassFileId(url) {
+  const value = String(url || "").trim();
+  const match = value.match(/(?:\/d\/|id=)([a-zA-Z0-9_-]{20,})/);
+  return match ? match[1] : "";
+}
+
+// Retrieve a Drive PDF through Apps Script JSONP so the browser can merge it
+// with the event's static agreement PDFs without cross-origin Drive restrictions.
+function fetchRacePassPdfBase64(fileId) {
+  return new Promise((resolve, reject) => {
+    const proxyUrl = String(CONFIG.racePassPdfProxyUrl || "").trim();
+    if (!proxyUrl || proxyUrl.includes("PASTE_RACEPASS_PDF_PROXY")) {
+      reject(new Error("PDF proxy belum dipasang. Hubungi panitia."));
+      return;
+    }
+    const callbackName = `racePassPdfCallback_${Date.now()}_${Math.floor(Math.random() * 100000)}`;
+    const script = document.createElement("script");
+    let finished = false;
+    const cleanup = () => {
+      if (script.parentNode) script.parentNode.removeChild(script);
+      try { delete window[callbackName]; } catch (_) { window[callbackName] = undefined; }
+    };
+    const timeout = window.setTimeout(() => {
+      if (finished) return;
+      finished = true;
+      cleanup();
+      reject(new Error("Waktu pengambilan Race Pass habis. Coba lagi."));
+    }, 45000);
+    window[callbackName] = payload => {
+      if (finished) return;
+      finished = true;
+      window.clearTimeout(timeout);
+      cleanup();
+      if (!payload || !payload.ok || !payload.base64) {
+        reject(new Error(payload?.error || "Race Pass gagal diambil dari Google Drive."));
+        return;
+      }
+      resolve(payload.base64);
+    };
+    script.onerror = () => {
+      if (finished) return;
+      finished = true;
+      window.clearTimeout(timeout);
+      cleanup();
+      reject(new Error("Tidak dapat menghubungi layanan PDF. Coba beberapa saat lagi."));
+    };
+    script.src = `${proxyUrl}${proxyUrl.includes("?") ? "&" : "?"}fileId=${encodeURIComponent(fileId)}&callback=${encodeURIComponent(callbackName)}`;
+    document.head.appendChild(script);
+  });
+}
+
+function base64ToBytes(base64) {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
+
+function safeFilePart(value) {
+  return String(value || "participant").normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-zA-Z0-9_-]+/g, "_")
+    .replace(/^_+|_+$/g, "")
+    .slice(0, 60) || "participant";
+}
+
+async function createCombinedRacePdf(item) {
+  if (!window.PDFLib?.PDFDocument) throw new Error("Library PDF belum termuat. Muat ulang halaman.");
+  const fileId = getRacePassFileId(item.racePass);
+  if (!fileId) throw new Error("Link Race Pass harus berupa file Google Drive. Hubungi panitia.");
+
+  const racePassBase64 = await fetchRacePassPdfBase64(fileId);
+  const [racePassBytes, participantBytes, transponderBytes] = await Promise.all([
+    Promise.resolve(base64ToBytes(racePassBase64)),
+    fetch("assets/documents/participant_agreement.pdf").then(r => {
+      if (!r.ok) throw new Error("Participant Agreement tidak ditemukan.");
+      return r.arrayBuffer();
+    }),
+    fetch("assets/documents/transponder_agreement.pdf").then(r => {
+      if (!r.ok) throw new Error("Transponder Agreement tidak ditemukan.");
+      return r.arrayBuffer();
+    })
+  ]);
+
+  const merged = await PDFLib.PDFDocument.create();
+  const racePassPdf = await PDFLib.PDFDocument.load(racePassBytes);
+  const participantPdf = await PDFLib.PDFDocument.load(participantBytes);
+  const transponderPdf = await PDFLib.PDFDocument.load(transponderBytes);
+
+  const appendAllPages = async source => {
+    const pages = await merged.copyPages(source, source.getPageIndices());
+    pages.forEach(page => merged.addPage(page));
+  };
+  await appendAllPages(racePassPdf);
+  const isDoubles = /DOUBLE/i.test(item.category || "") || Boolean(item.participant2);
+  await appendAllPages(participantPdf);
+  if (isDoubles) await appendAllPages(participantPdf);
+  await appendAllPages(transponderPdf);
+
+  const pdfBytes = await merged.save();
+  const blob = new Blob([pdfBytes], { type: "application/pdf" });
+  const objectUrl = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = objectUrl;
+  link.download = `RACE_DOCUMENT_${safeFilePart(item.category)}_${safeFilePart(item.team)}.pdf`;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(objectUrl), 60000);
 }
 
 
@@ -369,13 +501,26 @@ document.getElementById("racePassForm")?.addEventListener("submit", async event 
     error.textContent = "Password tidak cocok. Gunakan nomor WhatsApp yang dipakai saat pendaftaran.";
     return;
   }
-  const url = getRacePassDownloadUrl(item.racePass);
-  if (!url) {
+  if (!item.racePass) {
     error.textContent = "Race Pass belum tersedia. Hubungi panitia.";
     return;
   }
-  // Same-tab navigation is not blocked after the asynchronous Sheet check.
-  window.location.assign(url);
+  if (submitButton) {
+    submitButton.disabled = true;
+    submitButton.textContent = "MENYIAPKAN PDF...";
+  }
+  try {
+    await createCombinedRacePdf(item);
+    closeRacePassPrompt();
+  } catch (pdfError) {
+    console.error("Combined Race PDF error:", pdfError);
+    error.textContent = pdfError.message || "PDF gabungan gagal dibuat. Silakan coba lagi.";
+  } finally {
+    if (submitButton) {
+      submitButton.disabled = false;
+      submitButton.textContent = "DOWNLOAD RACE PASS + AGREEMENT";
+    }
+  }
 });
 
 document.querySelectorAll("[data-close-race-pass]").forEach(element => {
@@ -495,16 +640,35 @@ async function searchParticipant() {
 
   currentRacePasses = [];
 
-  // Fetch the latest Google Sheet data for each deliberate search.
-  // A racepack pickup recorded by the committee becomes visible without refresh.
-  if (input.value.trim()) {
-    await loadParticipants();
+  const query = normalizeParticipantSearch(input.value);
+  const searchButton = document.getElementById("participantSearchBtn");
+
+  if (query.length >= 3) {
+    result.innerHTML = `
+      <div class="participant-search-state">
+        <span>SEARCHING</span>
+        <strong>Sedang mencari data peserta...</strong>
+        <p>Menghubungkan ke database pendaftaran.</p>
+      </div>
+    `;
+    if (searchButton) {
+      searchButton.disabled = true;
+      searchButton.textContent = "SEARCHING...";
+    }
   }
 
-  const query =
-    normalizeParticipantSearch(
-      input.value
-    );
+  try {
+    // Refresh participant data for every deliberate lookup.
+    if (query) {
+      const loaded = await loadParticipants();
+      if (!loaded) return;
+    }
+  } finally {
+    if (searchButton) {
+      searchButton.disabled = false;
+      searchButton.textContent = "SEARCH";
+    }
+  }
 
   if (!query) {
 
@@ -609,7 +773,7 @@ async function searchParticipant() {
         class="race-pass-btn private-pass-btn"
         type="button"
         data-race-pass-index="${index}"
-      >DOWNLOAD RACE PASS${passes.length > 1 ? ` — ${escapeHtml(item.category || String(index + 1))}` : ""}</button>`).join(" ")
+      >DOWNLOAD RACE PASS + AGREEMENT${passes.length > 1 ? ` — ${escapeHtml(item.category || String(index + 1))}` : ""}</button>`).join(" ")
     : `<span class="race-pass-empty">RACE PASS NOT READY</span>`;
   const isTeamSearch = matches.some(item => normalizeParticipantSearch(item.team) === query);
   const jerseyAthletes = isTeamSearch
@@ -716,391 +880,250 @@ document.getElementById("participantResult")?.addEventListener("click", event =>
    LEADERBOARD
 ========================================================= */
 
-async function loadLeaderboard() {
+let leaderboardActiveCategory = "ALL";
+let leaderboardRefreshTimer = null;
+let leaderboardLastUpdated = null;
+let leaderboardIsLoading = false;
 
-  const container =
-    document.getElementById(
-      "leaderboardList"
-    );
+function normalizeRaceCategory(value) {
+  // RaceResult can send women categories as "SINGLE W_MEN",
+  // "SINGLE W MEN", or "SINGLE WOMEN". Normalize separators first,
+  // then handle the vendor's abbreviated W_MEN spelling explicitly.
+  const key = String(value || "")
+    .trim()
+    .toUpperCase()
+    .replace(/[_-]+/g, " ")
+    .replace(/\s+/g, " ");
 
+  const compact = key.replace(/[^A-Z0-9]/g, "");
 
-  if (!container) {
-    return;
-  }
+  if (compact.startsWith("SINGLE") && (
+    compact.includes("WOMEN") ||
+    compact.includes("SINGLEWMEN") ||
+    compact.includes("SINGLEWOMEN")
+  )) return "SINGLE WOMEN";
 
+  if (compact.startsWith("SINGLE") && compact.includes("MEN")) return "SINGLE MEN";
 
-  container.innerHTML = `
+  if (compact.startsWith("DOUBLE") && compact.includes("MIX")) return "DOUBLE MIX";
 
-    <div class="data-error">
-      Memuat leaderboard...
-    </div>
+  if (compact.startsWith("DOUBLE") && (
+    compact.includes("WOMEN") ||
+    compact.includes("DOUBLEWMEN") ||
+    compact.includes("DOUBLEWOMEN")
+  )) return "DOUBLE WOMEN";
 
-  `;
+  if (compact.startsWith("DOUBLE") && compact.includes("MEN")) return "DOUBLE MEN";
 
-
-  try {
-
-    const rows =
-      await loadSheet(
-        CONFIG.leaderboardSheetId,
-        CONFIG.leaderboardGid
-      );
-
-
-    leaderboardData =
-      rows
-        .map((row, rowIndex) => {
-
-          // Physical sheet row (row 1 is the header).
-          // Used to re-read WhatsApp exactly if gviz infers a mixed column type.
-          const sheetRow = rowIndex + 2;
-
-          return {
-
-            bib:
-              row[0] || "",
-
-
-            team:
-              String(
-                row[1] || ""
-              ).trim(),
-
-
-            category:
-              String(
-                row[2] || ""
-              )
-              .trim()
-              .toUpperCase(),
-
-
-            time:
-              String(
-                row[7] || ""
-              ).trim(),
-
-
-            status:
-              String(
-                row[8] || ""
-              )
-              .trim()
-              .toUpperCase(),
-
-
-            categoryRank:
-              Number(
-                row[9]
-              ) || 0,
-
-
-            overallRank:
-              Number(
-                row[10]
-              ) || 0
-
-          };
-
-        })
-
-
-        .filter(item => {
-
-          return (
-
-            item.team
-
-            &&
-
-            item.team
-              .toUpperCase()
-            !==
-            "TEAM / ATHLETE"
-
-          );
-
-        })
-
-
-        .filter(item => {
-
-          return (
-
-            !item.status
-
-            ||
-
-            item.status ===
-            "FINISHED"
-
-          );
-
-        });
-
-
-    renderLeaderboard(
-      "ALL"
-    );
-
-  }
-
-  catch (error) {
-
-    console.error(
-      "Leaderboard Error:",
-      error
-    );
-
-
-    container.innerHTML = `
-
-      <div class="data-error">
-
-        Leaderboard belum dapat dimuat.
-
-      </div>
-
-    `;
-
-  }
-
+  return key;
 }
 
+function raceRankNumber(value) {
+  const match = String(value || "").match(/\d+/);
+  return match ? Number(match[0]) : 0;
+}
 
-/* =========================================================
-   RENDER LEADERBOARD
-========================================================= */
+function escapeLeaderboardHTML(value) {
+  return String(value ?? "-").replace(/[&<>"']/g, ch => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+  })[ch]);
+}
 
-function renderLeaderboard(
-  category = "ALL"
-) {
-
-  const container =
-    document.getElementById(
-      "leaderboardList"
-    );
-
-
-  if (!container) {
-    return;
-  }
-
-
-  let data;
-
-
-  if (
-    category === "ALL"
-  ) {
-
-    data =
-      [...leaderboardData];
-
-  }
-
-  else {
-
-    data =
-      leaderboardData.filter(
-        item =>
-          item.category ===
-          category
-      );
-
-  }
-
-
-  data.sort(
-    (a, b) => {
-
-      if (
-        category !== "ALL"
-      ) {
-
-        return (
-          (
-            a.categoryRank ||
-            99999
-          )
-          -
-          (
-            b.categoryRank ||
-            99999
-          )
-        );
-
-      }
-
-
-      return (
-        (
-          a.overallRank ||
-          99999
-        )
-        -
-        (
-          b.overallRank ||
-          99999
-        )
-      );
-
+function loadRaceResultJSONP() {
+  return new Promise((resolve, reject) => {
+    if (!CONFIG.raceResultApiUrl || CONFIG.raceResultApiUrl.includes("PASTE_RACERESULT")) {
+      reject(new Error("URL RaceResult Proxy belum dipasang."));
+      return;
     }
-  );
-
-
-  if (
-    data.length === 0
-  ) {
-
-    container.innerHTML = `
-
-      <div class="data-error">
-
-        Belum ada hasil pada kategori ini.
-
-      </div>
-
-    `;
-
-    return;
-
-  }
-
-
-  container.innerHTML =
-    data.map(
-      (item, index) => {
-
-        let rank;
-
-
-        if (
-          category === "ALL"
-        ) {
-
-          rank =
-            item.overallRank ||
-            index + 1;
-
-        }
-
-        else {
-
-          rank =
-            item.categoryRank ||
-            index + 1;
-
-        }
-
-
-        return `
-
-          <div
-            class="
-              rank-row
-              ${
-                index < 3
-                ?
-                "top"
-                :
-                ""
-              }
-            "
-          >
-
-
-            <div class="rank-no">
-
-              #${rank}
-
-            </div>
-
-
-            <div class="rank-team">
-
-              <b>
-                ${item.team}
-              </b>
-
-              <span>
-                KEN AROX 2026
-              </span>
-
-            </div>
-
-
-            <div class="rank-cat">
-
-              ${
-                item.category ||
-                "-"
-              }
-
-            </div>
-
-
-            <div class="rank-time">
-
-              ${
-                item.time ||
-                "-"
-              }
-
-            </div>
-
-
-          </div>
-
-        `;
-
-      }
-    ).join("");
-
+    const callbackName = "rrCallback_" + Date.now() + "_" + Math.floor(Math.random() * 10000);
+    const script = document.createElement("script");
+    const timeout = setTimeout(() => finish(new Error("Waktu tunggu API habis.")), 15000);
+    function cleanup() {
+      clearTimeout(timeout);
+      delete window[callbackName];
+      script.remove();
+    }
+    function finish(error, result) {
+      cleanup();
+      error ? reject(error) : resolve(result);
+    }
+    window[callbackName] = result => finish(null, result);
+    script.onerror = () => finish(new Error("Proxy RaceResult tidak dapat dihubungi."));
+    script.src = CONFIG.raceResultApiUrl + (CONFIG.raceResultApiUrl.includes("?") ? "&" : "?") + "callback=" + callbackName + "&_=" + Date.now();
+    document.head.appendChild(script);
+  });
 }
 
+function raceResultFlagCode(nationality) {
+  // RaceResult pada feed ini mengirim field "Nat." dengan format:
+  // [img:/graphics/flags/ID.svg]. Ambil kode negara dari format tersebut.
+  const candidates = [
+    typeof nationality === "string" ? nationality : "",
+    nationality?.img, nationality?.Img, nationality?.image, nationality?.url,
+    nationality?.Code, nationality?.code, nationality?.Nat
+  ].filter(value => value !== undefined && value !== null).map(String);
+
+  for (const value of candidates) {
+    const normalized = value.trim();
+    const pathMatch = normalized.match(/(?:flags?\/)([A-Za-z]{2})(?:\.svg|\.png)?/i);
+    if (pathMatch) return pathMatch[1].toUpperCase();
+
+    const directMatch = normalized.match(/^\[?([A-Za-z]{2})\]?$/);
+    if (directMatch) return directMatch[1].toUpperCase();
+  }
+  return "";
+}
+
+function normalizeRaceStatus(value) {
+  const raw = String(value || "Not Started").trim().toUpperCase().replace(/[_-]+/g, " ").replace(/\s+/g, " ");
+  // Some RaceResult feeds encode FINISH as "Fin_sh"; display the
+  // conventional full status label rather than the literal split text.
+  if (["FIN SH", "FINISH", "FINISHED", "FIN"].includes(raw)) return "FINISH";
+  if (["IN PROGRESS", "INPROGRESS", "RUNNING"].includes(raw)) return "IN PROGRESS";
+  if (["NOT STARTED", "NOTSTARTED", "PENDING"].includes(raw)) return "NOT STARTED";
+  if (["DNS", "DNF", "DSQ"].includes(raw)) return raw;
+  return raw;
+}
+
+function normalizeRaceResultTime(value) {
+  const raw = String(value ?? "-").trim();
+  if (!raw || raw === "-") return "-";
+
+  // RaceResult test feed may contain underscores or incomplete zero padding.
+  // Normalize separators first, then pad each numeric segment to two digits.
+  const normalized = raw
+    .replace(/_/g, ":")
+    .replace(/[^0-9:]/g, "")
+    .replace(/:+/g, ":")
+    .replace(/^:|:$/g, "");
+
+  if (!normalized) return raw;
+  const parts = normalized.split(":");
+  if (parts.length >= 2) {
+    return parts.map(part => part.padStart(2, "0")).join(":");
+  }
+  // A plain numeric value is left untouched because its unit is ambiguous.
+  return raw;
+}
+
+function mapRaceResultRow(row) {
+  const category = normalizeRaceCategory(row.Category);
+  const status = normalizeRaceStatus(row["Race Status"]);
+  const flagCode = raceResultFlagCode(row["Nat."] ?? row.Nat ?? row.Nationality ?? row.Country);
+  const stationFields = [
+    ["Run 1", row.Run1], ["SkiErg", row["1000m SkiErg"]],
+    ["Run 2", row.Run2], ["Sled Push", row["50m Sled Push"]],
+    ["Run 3", row.Run3], ["Burpee Broad Jump", row["Burpee Broad Jump 80m"]],
+    ["Run 4", row.Run4], ["Echo Bike", row["Echo Bike 2000m"]],
+    ["Run 5", row.Run5], ["RowErg", row["1000m Row"]],
+    ["3KM Run", row["3KM"]], ["Sandbag Lunges", row["100m Sandbag Lunges"]]
+  ].filter(([, value]) => value !== undefined && value !== null && String(value).trim() !== "");
+
+  return {
+    bib: row.Bib ?? "-",
+    team: String(row.Club || row.Name || "Unnamed athlete/team").trim(),
+    athlete: String(row.Name || "").trim(),
+    flagCode,
+    category,
+    heat: row.Heat ?? "-",
+    lane: row.Line ?? "-",
+    time: normalizeRaceResultTime(row.Time || row.Finish || "-"),
+    finish: String(row.Finish || "-").trim(),
+    status,
+    categoryRank: raceRankNumber(row.Rank),
+    overallRank: raceRankNumber(row["Overall Rank"]),
+    stations: stationFields
+  };
+}
+
+async function loadLeaderboard(showLoading = false) {
+  const container = document.getElementById("leaderboardList");
+  if (!container || leaderboardIsLoading) return;
+  leaderboardIsLoading = true;
+  if (showLoading && !leaderboardData.length) {
+    container.innerHTML = '<div class="data-error">Menghubungkan ke timing chip...</div>';
+  }
+  try {
+    const response = await loadRaceResultJSONP();
+    if (!response || response.ok !== true || !Array.isArray(response.data)) {
+      throw new Error(response?.error || "Format respons RaceResult tidak sesuai.");
+    }
+    // Endpoint yang diberikan vendor saat ini diperlakukan sebagai API SINGLE.
+    // Data DOUBLE akan digabung setelah endpoint kedua diterima.
+    leaderboardData = response.data.map(mapRaceResultRow).filter(item =>
+      ["SINGLE MEN", "SINGLE WOMEN"].includes(item.category)
+    );
+    leaderboardLastUpdated = new Date();
+    renderLeaderboard(leaderboardActiveCategory);
+    updateLeaderboardTimestamp();
+  } catch (error) {
+    console.error("RaceResult Leaderboard Error:", error);
+    if (!leaderboardData.length) {
+      container.innerHTML = `<div class="data-error">Leaderboard belum dapat dimuat.<br><small>${escapeLeaderboardHTML(error.message)}</small></div>`;
+    }
+  } finally {
+    leaderboardIsLoading = false;
+  }
+}
+
+function updateLeaderboardTimestamp() {
+  const el = document.getElementById("leaderboardUpdated");
+  if (el && leaderboardLastUpdated) {
+    el.textContent = "UPDATE " + leaderboardLastUpdated.toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  }
+}
+
+function renderLeaderboard(category = "ALL") {
+  const container = document.getElementById("leaderboardList");
+  if (!container) return;
+  leaderboardActiveCategory = category;
+  let data = category === "ALL" ? [...leaderboardData] : leaderboardData.filter(item => item.category === category);
+  data.sort((a, b) => {
+    const rankA = category === "ALL" ? a.overallRank : a.categoryRank;
+    const rankB = category === "ALL" ? b.overallRank : b.categoryRank;
+    if (rankA && rankB) return rankA - rankB;
+    if (rankA) return -1;
+    if (rankB) return 1;
+    return a.time.localeCompare(b.time);
+  });
+  if (!data.length) {
+    container.innerHTML = '<div class="data-error">Belum ada hasil pada kategori ini.</div>';
+    return;
+  }
+  container.innerHTML = data.map((item, index) => {
+    const rank = (category === "ALL" ? item.overallRank : item.categoryRank) || index + 1;
+    const statusClass = item.status.toLowerCase().replace(/[^a-z]+/g, "-");
+    const stationTitle = item.stations.map(([name, time]) => `${name}: ${time}`).join(" | ");
+    return `
+      <div class="rank-row top" title="${escapeLeaderboardHTML(stationTitle)}">
+        <div class="rank-no">#${rank}</div>
+        <div class="rank-team">
+          <b class="rank-team-name">${item.flagCode ? `<img class="rank-country-flag" src="https://flagcdn.com/w40/${item.flagCode.toLowerCase()}.png" srcset="https://flagcdn.com/w80/${item.flagCode.toLowerCase()}.png 2x" alt="Bendera ${escapeLeaderboardHTML(item.flagCode)}" loading="lazy" onerror="this.style.display='none'">` : ""}${escapeLeaderboardHTML(item.team)}</b>
+          <span>BIB ${escapeLeaderboardHTML(item.bib)} · ${escapeLeaderboardHTML(item.category)} · HEAT ${escapeLeaderboardHTML(item.heat)} / LANE ${escapeLeaderboardHTML(item.lane)}</span>
+          ${item.athlete && item.athlete !== item.team ? `<small>${escapeLeaderboardHTML(item.athlete)}</small>` : ""}
+        </div>
+        <div class="rank-cat"><span class="race-status ${statusClass}">${escapeLeaderboardHTML(item.status)}</span></div>
+        <div class="rank-time">${escapeLeaderboardHTML(item.time)}</div>
+      </div>`;
+  }).join("");
+}
+
+function startLeaderboardAutoRefresh() {
+  if (leaderboardRefreshTimer) clearInterval(leaderboardRefreshTimer);
+  loadLeaderboard(true);
+  leaderboardRefreshTimer = setInterval(() => loadLeaderboard(false), CONFIG.refreshIntervalMs || 10000);
+}
 
 /* =========================================================
    LEADERBOARD FILTER
 ========================================================= */
-
-document
-  .querySelectorAll(
-    ".filter"
-  )
-  .forEach(button => {
-
-    button.addEventListener(
-      "click",
-      () => {
-
-
-        document
-          .querySelectorAll(
-            ".filter"
-          )
-          .forEach(btn => {
-
-            btn.classList.remove(
-              "active"
-            );
-
-          });
-
-
-        button.classList.add(
-          "active"
-        );
-
-
-        renderLeaderboard(
-          button.dataset.category
-        );
-
-      }
-    );
-
+document.querySelectorAll(".filter").forEach(button => {
+  button.addEventListener("click", () => {
+    document.querySelectorAll(".filter").forEach(btn => btn.classList.remove("active"));
+    button.classList.add("active");
+    renderLeaderboard(button.dataset.category);
   });
+});
 
 
 /* =========================================================
@@ -1321,7 +1344,7 @@ setInterval(
 
 loadParticipants();
 
-loadLeaderboard();
+startLeaderboardAutoRefresh();
 
 /* =========================================================
    KEN AROX - WEBSITE REGISTRATION TO WHATSAPP

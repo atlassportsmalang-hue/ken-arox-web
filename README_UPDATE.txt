@@ -5,3 +5,4 @@ Pengumuman di-highlight pada halaman utama. Tidak ada halaman/form/sistem bookin
 Fitur KEN AROX lain (termasuk pendaftaran race, peserta, leaderboard, race pass) tetap.
 
 Upload seluruh isi ZIP ke GitHub Pages menggantikan file lama. Pastikan training.html lama dihapus dari repository.
+Update 25 Nov 2026: RaceResult nationality mapping now reads the vendor field "Nat." and parses flag paths such as [img:/graphics/flags/ID.svg]. The leaderboard flag is rendered from the two-letter country code.

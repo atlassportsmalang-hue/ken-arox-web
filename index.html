@@ -113,6 +113,7 @@
     </a>
 
     <a href="#leaderboard">
+      hidden
       LEADERBOARD
     </a>
 
@@ -299,6 +300,7 @@
           class="btn btn-outline"
           href="#leaderboard"
         >
+            hidden
 
           VIEW LEADERBOARD
 
@@ -799,6 +801,7 @@
 <section
   class="section red-section"
   id="leaderboard"
+  hidden
 >
 
 
@@ -906,6 +909,12 @@
     </div>
 
 
+
+    <div class="leaderboard-live-meta" aria-live="polite">
+      <span class="live-dot"></span> LIVE TIMING CHIP
+      <span id="leaderboardUpdated">MENUNGGU DATA...</span>
+      <span>AUTO REFRESH 10 DETIK</span>
+    </div>
 
     <!-- RESULTS -->
 
@@ -1461,7 +1470,7 @@
     <div class="race-pass-eyebrow">KEN AROX 2026</div>
     <h2 id="racePassModalTitle">RACE PASS ACCESS</h2>
     <p class="race-pass-selected">CATEGORY: <strong id="racePassCategory"></strong></p>
-    <p>Masukkan password untuk mengakses Race Pass kamu.</p>
+    <p>Masukkan password untuk mengunduh satu PDF berisi Race Pass dan seluruh Agreement.</p>
     <div class="race-pass-information">
       <strong>PASSWORD INFORMATION</strong>
       <p>Password adalah nomor WhatsApp yang digunakan saat pendaftaran KEN AROX 2026, diawali <b>kode negara masing-masing</b>.</p>
@@ -1471,13 +1480,14 @@
       <label for="racePassPassword">PASSWORD</label>
       <input id="racePassPassword" type="text" inputmode="numeric" autocomplete="off" placeholder="Kode negara + nomor WhatsApp (contoh: 6281234567890)" required aria-describedby="racePassError" />
       <p id="racePassError" class="race-pass-error" role="alert"></p>
-      <button type="submit">UNLOCK RACE PASS &#8594;</button>
+      <button type="submit">DOWNLOAD RACE PASS + AGREEMENT</button>
     </form>
   </section>
 </div>
 
 <!-- JAVASCRIPT -->
 
+<script src="https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.min.js"></script>
 <script src="script.js"></script>
 
 
