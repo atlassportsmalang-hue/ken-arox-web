@@ -57,3 +57,45 @@ REVISI PEMERIKSAAN SCRIPT (25 NOVEMBER 2026)
 - URL proxy Apps Script yang sudah dipasang tetap dipertahankan.
 - Interval refresh tetap 10 detik.
 - File desain, struktur HTML, CSS, aset, Google Sheet peserta, dan Jersey API tidak diubah.
+
+
+INTEGRASI API DOUBLE (27 NOVEMBER 2026)
+---------------------------------------
+Endpoint baru dari vendor:
+- DOUBLE: https://api.raceresult.com/437328/Z0KG5OFCWKD0Z74SU31T6TNSYOI1VVEP
+- SINGLE: endpoint lama tetap dipertahankan.
+
+BENTUK DATA DOUBLE YANG DITEMUKAN
+- Name: nama atlet pertama.
+- LASTNAME: nama atlet kedua.
+- Club: nama tim.
+- Gender dan Gender2: dipakai untuk mengenali kategori:
+  Male + Male = DOUBLE MEN
+  Female + Female = DOUBLE WOMEN
+  Male + Female / Female + Male = DOUBLE MIX
+- Pl.: posisi/ranking pada feed kategori (dipakai sebagai category rank).
+- Time, Race Status, dan field station dipetakan ke leaderboard.
+- Feed DOUBLE yang diperiksa belum menampilkan Bib, Heat, Line, Overall Rank,
+  maupun field penalty khusus. Website menampilkan "-" untuk data yang tidak tersedia;
+  jangan menganggap Pl. sebagai Overall Rank.
+
+LANGKAH WAJIB AGAR WEBSITE LIVE MENERIMA KEDUA FEED
+1. Buka project Google Apps Script yang saat ini dipakai oleh URL proxy di script.js.
+2. Ganti isi Code.gs dengan seluruh isi RaceResultProxy.gs versi terbaru dari ZIP ini.
+3. Simpan, lalu Deploy > Manage deployments > Edit deployment yang sedang dipakai.
+4. Pada Version pilih New version, kemudian Deploy. Pertahankan URL Web App /exec
+   yang sama jika mengedit deployment lama.
+5. Jika membuat deployment baru, salin URL /exec yang baru dan ganti CONFIG.raceResultApiUrl
+   di script.js.
+6. Upload/push seluruh isi ZIP ke hosting website.
+7. Tes endpoint proxy /exec?callback=testCallback (gunakan URL proxy milik sendiri),
+   lalu cek leaderboard pada filter DOUBLE MEN, DOUBLE WOMEN, dan DOUBLE MIX.
+
+CATATAN
+- Browser website tidak memanggil token vendor secara langsung. Kedua URL vendor
+  hanya berada di file Apps Script server-side.
+- Proxy mengambil SINGLE dan DOUBLE, menggabungkan keduanya, lalu website memetakan
+  lima kategori.
+- Refresh website tetap 10 detik; cache proxy tetap 5 detik.
+- Data Heat/Bib/Lane/Overall Rank/Penalty untuk DOUBLE baru dapat ditampilkan bila
+  vendor menambah field tersebut ke feed.

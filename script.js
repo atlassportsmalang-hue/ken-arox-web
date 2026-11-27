@@ -886,9 +886,7 @@ let leaderboardLastUpdated = null;
 let leaderboardIsLoading = false;
 
 function normalizeRaceCategory(value) {
-  // RaceResult can send women categories as "SINGLE W_MEN",
-  // "SINGLE W MEN", or "SINGLE WOMEN". Normalize separators first,
-  // then handle the vendor's abbreviated W_MEN spelling explicitly.
+  // Normalize category labels from both SINGLE and DOUBLE RaceResult feeds.
   const key = String(value || "")
     .trim()
     .toUpperCase()
@@ -1007,9 +1005,24 @@ function normalizeRaceResultTime(value) {
 }
 
 function mapRaceResultRow(row) {
-  const category = normalizeRaceCategory(row.Category);
+  // SINGLE feed supplies Category/Name/Bib/Heat/Line.
+  // DOUBLE feed uses Name + LASTNAME for the two athletes and Gender/Gender2
+  // to distinguish DW, DM, and DX; Pl. is the category placement.
+  const gender1 = String(row.Gender || "").trim().toUpperCase();
+  const gender2 = String(row.Gender2 || "").trim().toUpperCase();
+  let rawCategory = row.Category;
+
+  if (!rawCategory && (gender1 || gender2)) {
+    if (gender1.startsWith("F") && gender2.startsWith("F")) rawCategory = "DOUBLE WOMEN";
+    else if (gender1.startsWith("M") && gender2.startsWith("M")) rawCategory = "DOUBLE MEN";
+    else if (gender1 && gender2) rawCategory = "DOUBLE MIX";
+  }
+
+  const category = normalizeRaceCategory(rawCategory);
   const status = normalizeRaceStatus(row["Race Status"]);
   const flagCode = raceResultFlagCode(row["Nat."] ?? row.Nat ?? row.Nationality ?? row.Country);
+  const athlete1 = String(row.Name || "").trim();
+  const athlete2 = String(row.LASTNAME || row.LastName || row["Participant 2"] || "").trim();
   const stationFields = [
     ["Run 1", row.Run1], ["SkiErg", row["1000m SkiErg"]],
     ["Run 2", row.Run2], ["Sled Push", row["50m Sled Push"]],
@@ -1021,8 +1034,9 @@ function mapRaceResultRow(row) {
 
   return {
     bib: row.Bib ?? "-",
-    team: String(row.Club || row.Name || "Unnamed athlete/team").trim(),
-    athlete: String(row.Name || "").trim(),
+    team: String(row.Club || athlete1 || "Unnamed athlete/team").trim(),
+    athlete: athlete1,
+    athlete2,
     flagCode,
     category,
     heat: row.Heat ?? "-",
@@ -1030,7 +1044,7 @@ function mapRaceResultRow(row) {
     time: normalizeRaceResultTime(row.Time || row.Finish || "-"),
     finish: String(row.Finish || "-").trim(),
     status,
-    categoryRank: raceRankNumber(row.Rank),
+    categoryRank: raceRankNumber(row.Rank ?? row["Pl."]),
     overallRank: raceRankNumber(row["Overall Rank"]),
     stations: stationFields
   };
@@ -1048,10 +1062,9 @@ async function loadLeaderboard(showLoading = false) {
     if (!response || response.ok !== true || !Array.isArray(response.data)) {
       throw new Error(response?.error || "Format respons RaceResult tidak sesuai.");
     }
-    // Endpoint yang diberikan vendor saat ini diperlakukan sebagai API SINGLE.
-    // Data DOUBLE akan digabung setelah endpoint kedua diterima.
+    // Proxy menggabungkan feed SINGLE dan DOUBLE. Simpan kelima kategori.
     leaderboardData = response.data.map(mapRaceResultRow).filter(item =>
-      ["SINGLE MEN", "SINGLE WOMEN"].includes(item.category)
+      ["SINGLE MEN", "SINGLE WOMEN", "DOUBLE MEN", "DOUBLE WOMEN", "DOUBLE MIX"].includes(item.category)
     );
     leaderboardLastUpdated = new Date();
     renderLeaderboard(leaderboardActiveCategory);
@@ -1079,11 +1092,11 @@ function renderLeaderboard(category = "ALL") {
   leaderboardActiveCategory = category;
   let data = category === "ALL" ? [...leaderboardData] : leaderboardData.filter(item => item.category === category);
   data.sort((a, b) => {
-    const rankA = category === "ALL" ? a.overallRank : a.categoryRank;
-    const rankB = category === "ALL" ? b.overallRank : b.categoryRank;
+    const rankA = category === "ALL" ? (a.overallRank || a.categoryRank) : a.categoryRank;
+    const rankB = category === "ALL" ? (b.overallRank || b.categoryRank) : b.categoryRank;
+    if (rankA && rankB && a.category === b.category) return rankA - rankB;
+    if (a.category !== b.category) return a.category.localeCompare(b.category);
     if (rankA && rankB) return rankA - rankB;
-    if (rankA) return -1;
-    if (rankB) return 1;
     return a.time.localeCompare(b.time);
   });
   if (!data.length) {
@@ -1091,7 +1104,7 @@ function renderLeaderboard(category = "ALL") {
     return;
   }
   container.innerHTML = data.map((item, index) => {
-    const rank = (category === "ALL" ? item.overallRank : item.categoryRank) || index + 1;
+    const rank = (category === "ALL" ? (item.overallRank || item.categoryRank) : item.categoryRank) || "—";
     const statusClass = item.status.toLowerCase().replace(/[^a-z]+/g, "-");
     const stationTitle = item.stations.map(([name, time]) => `${name}: ${time}`).join(" | ");
     return `
@@ -1100,7 +1113,7 @@ function renderLeaderboard(category = "ALL") {
         <div class="rank-team">
           <b class="rank-team-name">${item.flagCode ? `<img class="rank-country-flag" src="https://flagcdn.com/w40/${item.flagCode.toLowerCase()}.png" srcset="https://flagcdn.com/w80/${item.flagCode.toLowerCase()}.png 2x" alt="Bendera ${escapeLeaderboardHTML(item.flagCode)}" loading="lazy" onerror="this.style.display='none'">` : ""}${escapeLeaderboardHTML(item.team)}</b>
           <span>BIB ${escapeLeaderboardHTML(item.bib)} · ${escapeLeaderboardHTML(item.category)} · HEAT ${escapeLeaderboardHTML(item.heat)} / LANE ${escapeLeaderboardHTML(item.lane)}</span>
-          ${item.athlete && item.athlete !== item.team ? `<small>${escapeLeaderboardHTML(item.athlete)}</small>` : ""}
+          ${(item.athlete2 ? `<small>${escapeLeaderboardHTML(item.athlete)} &amp; ${escapeLeaderboardHTML(item.athlete2)}</small>` : (item.athlete && item.athlete !== item.team ? `<small>${escapeLeaderboardHTML(item.athlete)}</small>` : ""))}
         </div>
         <div class="rank-cat"><span class="race-status ${statusClass}">${escapeLeaderboardHTML(item.status)}</span></div>
         <div class="rank-time">${escapeLeaderboardHTML(item.time)}</div>
