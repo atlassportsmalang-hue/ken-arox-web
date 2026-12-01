@@ -2572,3 +2572,68 @@ button.private-pass-btn { cursor: pointer; font-family: inherit; }
 .race-status.finished { color: #65e39a; border-color: rgba(101,227,154,.45); }
 .race-status.in-progress { color: var(--yellow); border-color: rgba(255,210,50,.45); }
 .race-status.dns, .race-status.dnf, .race-status.dsq { color: #ff8585; border-color: rgba(255,133,133,.45); }
+
+/* AFTER EVENT: station split details and unranked participants */
+.rank-card {
+  background: #101010;
+  border-left: 5px solid var(--yellow);
+  min-width: 0;
+}
+.rank-card .rank-row { background: transparent; border-left: 0; }
+.rank-card.is-unranked { border-left-color: rgba(255,255,255,.28); opacity: .82; }
+.station-details {
+  margin: 0 19px 14px 104px;
+  border-top: 1px solid rgba(255,255,255,.14);
+  padding-top: 10px;
+}
+.station-details summary {
+  cursor: pointer;
+  color: var(--yellow);
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: .09em;
+  list-style-position: inside;
+}
+.station-details summary span { color: rgba(255,255,255,.55); margin-left: 8px; }
+.station-time-list {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 7px;
+  margin-top: 12px;
+}
+.station-time-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 10px;
+  background: rgba(255,255,255,.07);
+  border-radius: 4px;
+  font-size: 11px;
+}
+.station-time-row span { color: rgba(255,255,255,.72); }
+.station-time-row b { color: #fff; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.station-details-empty { margin: 0 19px 14px 104px; color: rgba(255,255,255,.5); font-size: 11px; }
+@media (max-width: 760px) {
+  .station-details, .station-details-empty { margin-left: 12px; margin-right: 12px; }
+  .station-time-list { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 420px) {
+  .station-time-list { grid-template-columns: 1fr; }
+}
+.race-status.finish { color: #65e39a; border-color: rgba(101,227,154,.45); }
+
+
+/* KEN AROX after-event: expected running laps */
+.lap-count {
+  display: inline-block;
+  margin-top: 5px;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: .04em;
+}
+.lap-count-valid { color: #70d69a; }
+.lap-count-warning { color: #ff6464; }
+.lap-count-unknown { color: #b8b8b8; }
+
+.race-status.not-started { color: #d5d5d5; border-color: rgba(255,255,255,.35); }

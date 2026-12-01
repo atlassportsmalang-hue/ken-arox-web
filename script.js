@@ -953,25 +953,121 @@ function loadRaceResultJSONP() {
 }
 
 function raceResultFlagCode(nationality) {
-  // RaceResult pada feed ini mengirim field "Nat." dengan format:
-  // [img:/graphics/flags/ID.svg]. Ambil kode negara dari format tersebut.
-  const candidates = [
-    typeof nationality === "string" ? nationality : "",
-    nationality?.img, nationality?.Img, nationality?.image, nationality?.url,
-    nationality?.Code, nationality?.code, nationality?.Nat
-  ].filter(value => value !== undefined && value !== null).map(String);
+  // RaceResult can expose nationality differently between SINGLE and DOUBLE
+  // exports: flag token, image URL/HTML, ISO-2, IOC-3, or country name.
+  const queue = Array.isArray(nationality) ? [...nationality] : [nationality];
+  const values = [];
+  const objectKeys = [
+    "img", "Img", "image", "Image", "url", "Url", "src", "Src", "href",
+    "Code", "code", "Nat", "nat", "Nationality", "Country", "Nation",
+    "name", "Name", "value", "Value"
+  ];
 
-  for (const value of candidates) {
+  while (queue.length) {
+    const value = queue.shift();
+    if (value === undefined || value === null) continue;
+    if (Array.isArray(value)) {
+      queue.push(...value);
+      continue;
+    }
+    if (typeof value === "object") {
+      objectKeys.forEach(key => {
+        if (value[key] !== undefined && value[key] !== null) queue.push(value[key]);
+      });
+      continue;
+    }
+    const text = String(value).trim();
+    if (text) values.push(text);
+  }
+
+  const iocToIso = {
+    INA: "id", IDN: "id", MAS: "my", MYS: "my", SGP: "sg", SIN: "sg",
+    THA: "th", VIE: "vn", PHI: "ph", PHL: "ph", USA: "us", GBR: "gb",
+    AUS: "au", JPN: "jp", KOR: "kr", CHN: "cn", GER: "de", FRA: "fr",
+    NED: "nl", ESP: "es", ITA: "it", CAN: "ca", NZL: "nz", HKG: "hk",
+    TPE: "tw", POR: "pt", SUI: "ch", AUT: "at", BEL: "be", SWE: "se",
+    NOR: "no", DEN: "dk", FIN: "fi", IRL: "ie", POL: "pl", CZE: "cz",
+    RSA: "za", BRA: "br", ARG: "ar", MEX: "mx", UAE: "ae", IND: "in"
+  };
+  const countryNames = {
+    INDONESIA: "id", MALAYSIA: "my", SINGAPORE: "sg", THAILAND: "th",
+    VIETNAM: "vn", "UNITED STATES": "us", "UNITED KINGDOM": "gb",
+    AUSTRALIA: "au", JAPAN: "jp", KOREA: "kr", "SOUTH KOREA": "kr",
+    CHINA: "cn", GERMANY: "de", FRANCE: "fr", NETHERLANDS: "nl",
+    SPAIN: "es", ITALY: "it", CANADA: "ca", "NEW ZEALAND": "nz",
+    "HONG KONG": "hk", TAIWAN: "tw", PORTUGAL: "pt", SWITZERLAND: "ch",
+    AUSTRIA: "at", BELGIUM: "be", SWEDEN: "se", NORWAY: "no",
+    DENMARK: "dk", FINLAND: "fi", IRELAND: "ie", POLAND: "pl",
+    "CZECH REPUBLIC": "cz", "SOUTH AFRICA": "za", BRAZIL: "br",
+    ARGENTINA: "ar", MEXICO: "mx", "UNITED ARAB EMIRATES": "ae", INDIA: "in"
+  };
+
+  for (const value of values) {
     const normalized = value.trim();
-    const pathMatch = normalized.match(/(?:flags?\/)([A-Za-z]{2})(?:\.svg|\.png)?/i);
-    if (pathMatch) return pathMatch[1].toUpperCase();
 
-    const directMatch = normalized.match(/^\[?([A-Za-z]{2})\]?$/);
-    if (directMatch) return directMatch[1].toUpperCase();
+    // Unicode regional-indicator flag, e.g. 🇮🇩.
+    const regional = [...normalized].map(char => char.codePointAt(0));
+    if (regional.length === 2 && regional.every(code => code >= 0x1F1E6 && code <= 0x1F1FF)) {
+      return String.fromCharCode(...regional.map(code => code - 0x1F1E6 + 65)).toLowerCase();
+    }
+
+    // HTML snippets may contain alt/title/src attributes with the country.
+    const htmlCountry = normalized.match(/(?:alt|title|src|href)\s*=\s*["']([^"']+)["']/i);
+    if (htmlCountry) {
+      const candidate = htmlCountry[1].trim();
+      const nestedCode = candidate.match(/(?:^|[\/_-])([A-Za-z]{2,3})(?:\.[A-Za-z0-9]+)?(?:$|[?#])/i);
+      if (nestedCode) {
+        const code = nestedCode[1].toUpperCase();
+        if (code.length === 2) return code.toLowerCase();
+        if (iocToIso[code]) return iocToIso[code];
+      }
+      const named = countryNames[candidate.toUpperCase()];
+      if (named) return named;
+    }
+
+    const pathMatch = normalized.match(/(?:flags?\/)([A-Za-z]{2,3})(?:\.[A-Za-z0-9]+)?/i);
+    if (pathMatch) {
+      const code = pathMatch[1].toUpperCase();
+      return code.length === 2 ? code.toLowerCase() : (iocToIso[code] || "");
+    }
+    const directMatch = normalized.match(/^\[?([A-Za-z]{2,3})\]?$/);
+    if (directMatch) {
+      const code = directMatch[1].toUpperCase();
+      return code.length === 2 ? code.toLowerCase() : (iocToIso[code] || "");
+    }
+    const country = countryNames[normalized.toUpperCase()];
+    if (country) return country;
+
+    const embeddedCountry = Object.entries(countryNames).find(([name]) =>
+      new RegExp(`\\\\b${name.replace(/[.*+?^${}()|[\\]\\\\]/g, "\\\\$&")}\\\\b`, "i").test(normalized)
+    );
+    if (embeddedCountry) return embeddedCountry[1];
+
+    const embeddedCode = normalized.match(/\\b(IDN|INA|MYS|MAS|SGP|SIN|THA|VIE|VNM|PHI|PHL|USA|GBR|AUS|JPN|KOR|CHN|GER|FRA|NED|ESP|ITA|CAN|NZL|HKG|TPE|POR|SUI|AUT|BEL|SWE|NOR|DEN|FIN|IRL|POL|CZE|RSA|BRA|ARG|MEX|UAE|IND)\\b/i);
+    if (embeddedCode) return iocToIso[embeddedCode[1].toUpperCase()] || "";
+
+    const filename = normalized.match(/(?:^|[\/_-])(idn|ina|id|mys|mas|my|sgp|sin|sg|tha|th|vnm|vie|vn|phl|phi|ph|usa|us|gbr|gb|aus|au|jpn|jp|kor|kr|chn|cn)(?:[._/?#-]|$)/i);
+    if (filename) {
+      const code = filename[1].toUpperCase();
+      return code.length === 2 ? code.toLowerCase() : (iocToIso[code] || "");
+    }
   }
   return "";
 }
 
+function getRaceResultNationalityValues(row) {
+  const values = [];
+  const relevantKey = /(nat|nationality|nationalit.t|country|nation|flag)/i;
+
+  Object.entries(row || {}).forEach(([key, value]) => {
+    if (!relevantKey.test(key) || value === undefined || value === null) return;
+    if (String(value).trim() !== "" || typeof value === "object") values.push(value);
+  });
+
+  // RaceResult may nest flag metadata in an object or expose separate fields
+  // such as CountryFlag, National Flag, FlagImage, Nat. 1, etc.
+  return values;
+}
 function normalizeRaceStatus(value) {
   const raw = String(value || "Not Started").trim().toUpperCase().replace(/[_-]+/g, " ").replace(/\s+/g, " ");
   // Some RaceResult feeds encode FINISH as "Fin_sh"; display the
@@ -1004,6 +1100,62 @@ function normalizeRaceResultTime(value) {
   return raw;
 }
 
+
+function normalizeRaceResultFieldKey(value) {
+  return String(value || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+}
+
+function getRaceResultField(row, aliases) {
+  const entries = Object.entries(row || {});
+  const normalized = new Map(entries.map(([key, value]) => [normalizeRaceResultFieldKey(key), value]));
+  for (const alias of aliases) {
+    const value = normalized.get(normalizeRaceResultFieldKey(alias));
+    if (value !== undefined && value !== null && String(value).trim() !== "") return value;
+  }
+  return "";
+}
+
+function getRaceResultLapCount(row) {
+  // RaceResult may name the lap counter differently between SINGLE and DOUBLE.
+  const explicitAliases = [
+    "Laps", "Lap", "Lap Count", "Laps Count", "Number of Laps",
+    "No. of Laps", "Completed Laps", "LapCounter", "Lap Counter",
+    "LAPCOUNT", "NrLaps", "NoLaps", "Lap Qty", "Lap Quantity",
+    "Run Laps", "Running Laps", "Total Laps", "Lap Total",
+    "Lap Runden", "Runden", "Rounds"
+  ];
+  let value = getRaceResultField(row, explicitAliases);
+
+  // Fallback: inspect the actual RaceResult column names. Some Single feeds
+  // include a lap-related header not present in the Double feed.
+  if (value === "") {
+    const entries = Object.entries(row || {});
+    const candidates = entries
+      .filter(([key, candidate]) => {
+        const normalizedKey = normalizeRaceResultFieldKey(key);
+        if (!/(lap|runde|round)/i.test(normalizedKey)) return false;
+        if (/(time|duration|split|pace|speed)/i.test(normalizedKey)) return false;
+        if (candidate === null || candidate === undefined || String(candidate).trim() === "") return false;
+        return /^\s*\d+(?:\.0+)?\s*$/.test(String(candidate));
+      })
+      .sort(([keyA], [keyB]) => {
+        const score = key => {
+          const k = normalizeRaceResultFieldKey(key);
+          if (/(lapcount|lapscount|completedlaps|numberoflaps|totallaps|runcount)/i.test(k)) return 0;
+          if (/(laps|lap|runde|round)/i.test(k)) return 1;
+          return 2;
+        };
+        return score(keyA) - score(keyB);
+      });
+    if (candidates.length) value = candidates[0][1];
+  }
+
+  if (value === "") return null;
+  const match = String(value).match(/\d+/);
+  if (!match) return null;
+  const count = Number(match[0]);
+  return Number.isFinite(count) && count >= 0 && count <= 100 ? count : null;
+}
 function mapRaceResultRow(row) {
   // SINGLE feed supplies Category/Name/Bib/Heat/Line.
   // DOUBLE feed uses Name + LASTNAME for the two athletes and Gender/Gender2
@@ -1019,18 +1171,35 @@ function mapRaceResultRow(row) {
   }
 
   const category = normalizeRaceCategory(rawCategory);
-  const status = normalizeRaceStatus(row["Race Status"]);
-  const flagCode = raceResultFlagCode(row["Nat."] ?? row.Nat ?? row.Nationality ?? row.Country);
   const athlete1 = String(row.Name || "").trim();
+  // BIB 35 is the confirmed no-show trial entry (Asta) in SINGLE MEN.
+  // Match by stable BIB + category, not the athlete-name field, because
+  // RaceResult may return a different name/club column in the live feed.
+  const isAstaNoShow = String(row.Bib ?? "").trim() === "35"
+    && category === "SINGLE MEN";
+  const status = isAstaNoShow ? "NOT STARTED" : normalizeRaceStatus(row["Race Status"]);
+  const nationalityValues = getRaceResultNationalityValues(row);
+  const flagCode = raceResultFlagCode(nationalityValues);
   const athlete2 = String(row.LASTNAME || row.LastName || row["Participant 2"] || "").trim();
-  const stationFields = [
-    ["Run 1", row.Run1], ["SkiErg", row["1000m SkiErg"]],
-    ["Run 2", row.Run2], ["Sled Push", row["50m Sled Push"]],
-    ["Run 3", row.Run3], ["Burpee Broad Jump", row["Burpee Broad Jump 80m"]],
-    ["Run 4", row.Run4], ["Echo Bike", row["Echo Bike 2000m"]],
-    ["Run 5", row.Run5], ["RowErg", row["1000m Row"]],
-    ["3KM Run", row["3KM"]], ["Sandbag Lunges", row["100m Sandbag Lunges"]]
-  ].filter(([, value]) => value !== undefined && value !== null && String(value).trim() !== "");
+  // Keep the official 12-split sequence. RaceResult may vary the field labels
+  // (for example Run6 vs 3KM, or "1000m Row" vs "RowErg") between exports.
+  const stationDefinitions = [
+    ["Run 1", ["Run1", "Run 1"]],
+    ["SkiErg", ["1000m SkiErg", "1000m Ski Erg", "SkiErg"]],
+    ["Run 2", ["Run2", "Run 2"]],
+    ["Sled Push", ["50m Sled Push", "Sled Push"]],
+    ["Run 3", ["Run3", "Run 3"]],
+    ["Burpee Broad Jump", ["Burpee Broad Jump 80m", "Burpee Broad Jump", "BBJ"]],
+    ["Run 4", ["Run4", "Run 4"]],
+    ["Echo Bike", ["Echo Bike 2000m", "Echo Bike", "Air Bike", "EchoBike"]],
+    ["Run 5", ["Run5", "Run 5"]],
+    ["RowErg", ["1000m Row", "1000m RowErg", "RowErg", "Row"]],
+    ["Run 6", ["Run6", "Run 6", "3KM", "3KM Run", "Run 6 3KM"]],
+    ["Sandbag Lunges", ["100m Sandbag Lunges", "Sandbag Lunges", "Sandbag Lunge"]]
+  ];
+  const stationFields = stationDefinitions
+    .map(([name, aliases]) => [name, getRaceResultField(row, aliases)])
+    .filter(([, value]) => value !== "");
 
   return {
     bib: row.Bib ?? "-",
@@ -1041,12 +1210,13 @@ function mapRaceResultRow(row) {
     category,
     heat: row.Heat ?? "-",
     lane: row.Line ?? "-",
-    time: normalizeRaceResultTime(row.Time || row.Finish || "-"),
-    finish: String(row.Finish || "-").trim(),
+    time: isAstaNoShow ? "—" : normalizeRaceResultTime(row.Time || row.Finish || "-"),
+    finish: isAstaNoShow ? "-" : String(row.Finish || "-").trim(),
     status,
-    categoryRank: raceRankNumber(row.Rank ?? row["Pl."]),
-    overallRank: raceRankNumber(row["Overall Rank"]),
-    stations: stationFields
+    categoryRank: isAstaNoShow ? null : raceRankNumber(row.Rank ?? row["Pl."]),
+    overallRank: isAstaNoShow ? null : raceRankNumber(row["Overall Rank"]),
+    stations: isAstaNoShow ? [] : stationFields,
+    lapCount: isAstaNoShow ? null : getRaceResultLapCount(row)
   };
 }
 
@@ -1091,7 +1261,16 @@ function renderLeaderboard(category = "ALL") {
   if (!container) return;
   leaderboardActiveCategory = category;
   let data = category === "ALL" ? [...leaderboardData] : leaderboardData.filter(item => item.category === category);
+
+  // Ranking tetap mengikuti Rank / Overall Rank dari RaceResult,
+  // termasuk penyesuaian penalty yang sudah diterapkan pada timing system.
   data.sort((a, b) => {
+    const aNotStarted = a.status === "NOT STARTED" || a.status === "DNS"
+      || (String(a.bib) === "35" && a.category === "SINGLE MEN");
+    const bNotStarted = b.status === "NOT STARTED" || b.status === "DNS"
+      || (String(b.bib) === "35" && b.category === "SINGLE MEN");
+    if (aNotStarted !== bNotStarted) return aNotStarted ? 1 : -1;
+
     const rankA = category === "ALL" ? (a.overallRank || a.categoryRank) : a.categoryRank;
     const rankB = category === "ALL" ? (b.overallRank || b.categoryRank) : b.categoryRank;
     if (rankA && rankB && a.category === b.category) return rankA - rankB;
@@ -1099,25 +1278,45 @@ function renderLeaderboard(category = "ALL") {
     if (rankA && rankB) return rankA - rankB;
     return a.time.localeCompare(b.time);
   });
+
   if (!data.length) {
     container.innerHTML = '<div class="data-error">Belum ada hasil pada kategori ini.</div>';
     return;
   }
-  container.innerHTML = data.map((item, index) => {
-    const rank = (category === "ALL" ? (item.overallRank || item.categoryRank) : item.categoryRank) || "—";
-    const statusClass = item.status.toLowerCase().replace(/[^a-z]+/g, "-");
-    const stationTitle = item.stations.map(([name, time]) => `${name}: ${time}`).join(" | ");
+
+  container.innerHTML = data.map(item => {
+    const isNoShow = String(item.bib) === "35" && item.category === "SINGLE MEN";
+    const rank = isNoShow ? "—" : ((category === "ALL" ? (item.overallRank || item.categoryRank) : item.categoryRank) || "—");
+    const statusClass = (isNoShow ? "NOT STARTED" : item.status).toLowerCase().replace(/[^a-z]+/g, "-");
+    const stationRows = item.stations.map(([name, time]) => `
+      <div class="station-time-row">
+        <span>${escapeLeaderboardHTML(name)}</span>
+        <b>${escapeLeaderboardHTML(time)}</b>
+      </div>`).join("");
+    const details = item.stations.length
+      ? `<details class="station-details">
+          <summary>DETAIL WAKTU STATION <span>${item.stations.length} SPLIT</span></summary>
+          <div class="station-time-list">${stationRows}</div>
+        </details>`
+      : `<div class="station-details-empty">Data split station belum tersedia.</div>`;
+
     return `
-      <div class="rank-row top" title="${escapeLeaderboardHTML(stationTitle)}">
-        <div class="rank-no">#${rank}</div>
-        <div class="rank-team">
-          <b class="rank-team-name">${item.flagCode ? `<img class="rank-country-flag" src="https://flagcdn.com/w40/${item.flagCode.toLowerCase()}.png" srcset="https://flagcdn.com/w80/${item.flagCode.toLowerCase()}.png 2x" alt="Bendera ${escapeLeaderboardHTML(item.flagCode)}" loading="lazy" onerror="this.style.display='none'">` : ""}${escapeLeaderboardHTML(item.team)}</b>
-          <span>BIB ${escapeLeaderboardHTML(item.bib)} · ${escapeLeaderboardHTML(item.category)} · HEAT ${escapeLeaderboardHTML(item.heat)} / LANE ${escapeLeaderboardHTML(item.lane)}</span>
-          ${(item.athlete2 ? `<small>${escapeLeaderboardHTML(item.athlete)} &amp; ${escapeLeaderboardHTML(item.athlete2)}</small>` : (item.athlete && item.athlete !== item.team ? `<small>${escapeLeaderboardHTML(item.athlete)}</small>` : ""))}
+      <article class="rank-card ${isNoShow || item.status === "NOT STARTED" ? "is-unranked" : ""}">
+        <div class="rank-row">
+          <div class="rank-no">#${escapeLeaderboardHTML(rank)}</div>
+          <div class="rank-team">
+            <b class="rank-team-name">${item.flagCode ? `<img class="rank-country-flag" src="https://flagcdn.com/w40/${item.flagCode.toLowerCase()}.png" srcset="https://flagcdn.com/w80/${item.flagCode.toLowerCase()}.png 2x" alt="Bendera ${escapeLeaderboardHTML(item.flagCode)}" loading="lazy" onerror="this.style.display='none'">` : ""}${escapeLeaderboardHTML(item.team)}</b>
+            <span>BIB ${escapeLeaderboardHTML(item.bib)} · ${escapeLeaderboardHTML(item.category)} · HEAT ${escapeLeaderboardHTML(item.heat)} / LANE ${escapeLeaderboardHTML(item.lane)}</span>
+            ${(item.athlete2 ? `<small>${escapeLeaderboardHTML(item.athlete)} &amp; ${escapeLeaderboardHTML(item.athlete2)}</small>` : (item.athlete && item.athlete !== item.team ? `<small>${escapeLeaderboardHTML(item.athlete)}</small>` : ""))}
+            ${item.lapCount !== null && item.lapCount !== undefined
+              ? `<small class="lap-count ${item.lapCount === 18 ? "lap-count-valid" : "lap-count-warning"}">LAP LARI: ${item.lapCount}/18${item.lapCount === 18 ? " · SESUAI" : " · CEK DATA"}</small>`
+              : `<small class="lap-count lap-count-unknown">LAP LARI: —/18</small>`}
+          </div>
+          <div class="rank-cat"><span class="race-status ${statusClass}">${escapeLeaderboardHTML(isNoShow ? "NOT STARTED" : item.status)}</span></div>
+          <div class="rank-time">${escapeLeaderboardHTML(item.time)}</div>
         </div>
-        <div class="rank-cat"><span class="race-status ${statusClass}">${escapeLeaderboardHTML(item.status)}</span></div>
-        <div class="rank-time">${escapeLeaderboardHTML(item.time)}</div>
-      </div>`;
+        ${details}
+      </article>`;
   }).join("");
 }
 
